@@ -23,16 +23,44 @@ import re
 import ipaddress
 from urllib.parse import urlparse
 
-import requests
-import tldextract
-import whois
-import dns.resolver
-from bs4 import BeautifulSoup
+try:
+    import requests
+except ImportError:
+    requests = None
 
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-from tkinter.scrolledtext import ScrolledText
-import queue
+try:
+    import tldextract
+except ImportError:
+    tldextract = None
+
+try:
+    import whois
+except ImportError:
+    whois = None
+
+try:
+    import dns.resolver
+except ImportError:
+    dns = None
+
+try:
+    from bs4 import BeautifulSoup
+except ImportError:
+    BeautifulSoup = None
+
+try:
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox
+    from tkinter.scrolledtext import ScrolledText
+    import queue
+except ImportError:
+    tk = None
+    ttk = None
+    filedialog = None
+    messagebox = None
+    ScrolledText = None
+    import queue
+
 
 # Configuration
 REQUEST_TIMEOUT = 10
@@ -71,8 +99,12 @@ class LinkAnalyzer:
                 self.host = parsed.hostname
                 self.url = parsed.geturl()
             
-            te = tldextract.extract(self.host)
-            self.domain = f"{te.domain}.{te.suffix}"
+            if tldextract is not None:
+                te = tldextract.extract(self.host)
+                self.domain = f"{te.domain}.{te.suffix}" if te.suffix else te.domain
+            else:
+                parts = (self.host or "").split(".")
+                self.domain = ".".join(parts[-2:]) if len(parts) >= 2 else (self.host or "")
             self.report["target"] = {"host": self.host, "registered_domain": self.domain}
         except Exception as e:
             return {"fatal_error": f"URL Parse Error: {str(e)}"}
@@ -101,6 +133,8 @@ class LinkAnalyzer:
 
     def _fetch_http(self):
         """Fetches HTTP headers, redirects, and body."""
+        if requests is None:
+            return {"error": "requests library is not installed"}
         try:
             session = requests.Session()
             start = time.time()
@@ -147,35 +181,40 @@ class LinkAnalyzer:
         data = {"dns": {}, "ip_info": []}
         
         # DNS
-        for rtype in ["A", "AAAA", "MX", "NS", "TXT", "CNAME"]:
+        if dns is not None and hasattr(dns, "resolver"):
+            for rtype in ["A", "AAAA", "MX", "NS", "TXT", "CNAME"]:
+                try:
+                    answers = dns.resolver.resolve(self.host, rtype, lifetime=5)
+                    data["dns"][rtype] = [r.to_text() for r in answers]
+                except Exception:
+                    data["dns"][rtype] = []
+        else:
             try:
-                answers = dns.resolver.resolve(self.host, rtype, lifetime=5)
-                data["dns"][rtype] = [r.to_text() for r in answers]
-            except:
-                data["dns"][rtype] = []
+                ip = socket.gethostbyname(self.host)
+                data["dns"]["A"] = [ip]
+            except Exception:
+                data["dns"]["A"] = []
 
         # IP & GeoIP
         try:
             ips = [ip for rtype in ["A", "AAAA"] for ip in data["dns"].get(rtype, [])]
-            # Filter out just the IP string if DNS returned full records
             clean_ips = []
             for ip in ips:
-                # Simple cleaning if DNS returned complex string
                 clean_ips.append(ip.split(' ')[-1] if ' ' in ip else ip)
 
             unique_ips = list(set(clean_ips))
             
-            for ip in unique_ips[:3]: # Limit to first 3 to save API calls
-                geo = {"ip": ip}
-                try:
-                    # Free GeoIP API
-                    g_resp = requests.get(f"http://ip-api.com/json/{ip}?fields=status,country,city,isp,org,hosting", timeout=3).json()
-                    if g_resp.get("status") == "success":
-                        geo.update(g_resp)
-                        del geo["status"]
-                except:
-                    geo["error"] = "GeoIP lookup failed"
-                data["ip_info"].append(geo)
+            if requests is not None:
+                for ip in unique_ips[:3]:
+                    geo = {"ip": ip}
+                    try:
+                        g_resp = requests.get(f"http://ip-api.com/json/{ip}?fields=status,country,city,isp,org,hosting", timeout=3).json()
+                        if g_resp.get("status") == "success":
+                            geo.update(g_resp)
+                            del geo["status"]
+                    except Exception:
+                        geo["error"] = "GeoIP lookup failed"
+                    data["ip_info"].append(geo)
         except Exception as e:
             data["ip_error"] = str(e)
             
@@ -191,15 +230,9 @@ class LinkAnalyzer:
                 with context.wrap_socket(sock, server_hostname=self.host) as ssock:
                     cert = ssock.getpeercert(binary_form=False)
                     if not cert: 
-                        # Try creating a context that requests the cert
                         return {"error": "Could not retrieve certificate chain"}
-                    
-                    # If verify_mode is CERT_NONE, getpeercert() returns empty dict usually
-                    # We need to parse binary or use standard verify for detailed dict
-                    # Let's try a standard connect for the dict
                     pass
             
-            # Retry with standard verification to get the pretty dict
             ctx = ssl.create_default_context()
             with socket.create_connection((self.host, 443), timeout=5) as sock:
                 with ctx.wrap_socket(sock, server_hostname=self.host) as ssock:
@@ -215,9 +248,10 @@ class LinkAnalyzer:
             return {"error": f"SSL Handshake Failed: {str(e)}"}
 
     def _do_whois(self):
+        if whois is None or not hasattr(whois, "whois"):
+            return {"error": "whois module not installed"}
         try:
             w = whois.whois(self.domain)
-            # Clean datetime objects for JSON serialization
             result = {}
             for k, v in w.items():
                 if isinstance(v, (list, tuple)):
@@ -229,25 +263,40 @@ class LinkAnalyzer:
             return {"error": str(e)}
 
     def _parse_html(self, html):
-        try:
-            soup = BeautifulSoup(html, "html.parser")
+        if BeautifulSoup is not None:
+            try:
+                soup = BeautifulSoup(html, "html.parser")
+                return {
+                    "title": soup.title.string.strip() if soup.title else "No Title",
+                    "meta_desc": (soup.find("meta", attrs={"name":"description"}) or {}).get("content", "None"),
+                    "links_count": len(soup.find_all("a")),
+                    "scripts_count": len(soup.find_all("script")),
+                    "generator": (soup.find("meta", attrs={"name":"generator"}) or {}).get("content", "Unknown")
+                }
+            except Exception:
+                return {}
+        else:
+            title_match = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+            title = title_match.group(1).strip() if title_match else "No Title"
+            links = len(re.findall(r"<a\s+[^>]*href=", html, re.IGNORECASE))
+            scripts = len(re.findall(r"<script\b", html, re.IGNORECASE))
             return {
-                "title": soup.title.string.strip() if soup.title else "No Title",
-                "meta_desc": (soup.find("meta", attrs={"name":"description"}) or {}).get("content", "None"),
-                "links_count": len(soup.find_all("a")),
-                "scripts_count": len(soup.find_all("script")),
-                "generator": (soup.find("meta", attrs={"name":"generator"}) or {}).get("content", "Unknown")
+                "title": title,
+                "meta_desc": "None",
+                "links_count": links,
+                "scripts_count": scripts,
+                "generator": "Unknown"
             }
-        except:
-            return {}
 
     def _check_wayback(self):
+        if requests is None:
+            return {"error": "requests library is not installed"}
         try:
             url = f"https://archive.org/wayback/available?url={self.url}"
             r = requests.get(url, timeout=5).json()
             snap = r.get("archived_snapshots", {}).get("closest", {})
             return {"available": bool(snap), "last_snapshot": snap.get("timestamp"), "link": snap.get("url")}
-        except:
+        except Exception:
             return {"error": "Wayback check failed"}
 
     def _analyze_heuristics(self):
@@ -559,6 +608,9 @@ class ModernInspectorGUI:
         widget.config(fg=color)
 
 def main():
+    if tk is None:
+        print("Tkinter GUI not available in this environment.")
+        return
     root = tk.Tk()
     app = ModernInspectorGUI(root)
     root.mainloop()

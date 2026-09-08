@@ -1,6 +1,3 @@
-import customtkinter as ctk
-import tkinter as tk
-from tkinter import filedialog, messagebox
 import subprocess
 import threading
 import csv
@@ -9,12 +6,75 @@ import re
 from datetime import datetime
 import os
 
-# --- Configuration ---
-ctk.set_appearance_mode("Dark")  # Modes: "System" (standard), "Dark", "Light"
-ctk.set_default_color_theme("blue")  # Themes: "blue" (standard), "green", "dark-blue"
+try:
+    import customtkinter as ctk
+    import tkinter as tk
+    from tkinter import filedialog, messagebox
+    ctk.set_appearance_mode("Dark")
+    ctk.set_default_color_theme("blue")
+    ctk_base = ctk.CTk
+except Exception:
+    ctk = None
+    tk = None
+    filedialog = None
+    messagebox = None
+    ctk_base = object
 
-class AndroidForensicSuite(ctk.CTk):
+
+def parse_call_log_output(output):
+    """Parses raw ADB call_log query output into structured call records."""
+    call_data = []
+    lines = output.strip().split("\n")
+    for line in lines:
+        if "Row:" not in line:
+            continue
+        ts = re.search(r"date=(\d+)", line)
+        num = re.search(r"number=([^,]+)", line)
+        typ = re.search(r"type=(\d+)", line)
+        dur = re.search(r"duration=(\d+)", line)
+        nm = re.search(r"name=([^,]+)", line)
+
+        if ts and num:
+            try:
+                dt = datetime.fromtimestamp(int(ts.group(1)) / 1000).strftime("%Y-%m-%d %H:%M")
+                number = num.group(1).strip()
+                duration = dur.group(1).strip() if dur else "0"
+                name = nm.group(1).strip() if nm and "NULL" not in nm.group(1) else "Unknown"
+                raw_type = typ.group(1).strip() if typ else "0"
+                type_map = {"1": "IN", "2": "OUT", "3": "MISS", "5": "REJ"}
+                c_type = type_map.get(raw_type, "UNK")
+                call_data.append([dt, number, c_type, duration, name])
+            except Exception:
+                continue
+    return call_data
+
+
+def parse_sms_output(output):
+    """Parses raw ADB sms/inbox query output into structured SMS records."""
+    sms_data = []
+    lines = output.strip().split("\n")
+    for line in lines:
+        if "Row:" not in line:
+            continue
+        ts = re.search(r"date=(\d+)", line)
+        addr = re.search(r"address=([^,]+)", line)
+        body_match = re.search(r"body=(.*)", line)
+
+        if ts and addr and body_match:
+            try:
+                dt = datetime.fromtimestamp(int(ts.group(1)) / 1000).strftime("%Y-%m-%d %H:%M")
+                sender = addr.group(1).strip()
+                full_msg = body_match.group(1).strip()
+                sms_data.append([dt, sender, full_msg])
+            except Exception:
+                continue
+    return sms_data
+
+
+class AndroidForensicSuite(ctk_base):
     def __init__(self):
+        if ctk is None:
+            raise RuntimeError("customtkinter is required to initialize the GUI")
         super().__init__()
 
         # Window Setup
@@ -116,36 +176,12 @@ class AndroidForensicSuite(ctk.CTk):
                 "--projection", "date:number:type:duration:name"
             ]
             output = subprocess.check_output(cmd).decode("utf-8", errors="ignore")
+            self.call_data = parse_call_log_output(output)
             
-            lines = output.strip().split("\n")
             display_text = f"{'DATE':<20} | {'NUMBER':<15} | {'TYPE':<10} | {'DUR(s)':<6} | {'NAME'}\n"
             display_text += "-" * 80 + "\n"
-
-            for line in lines:
-                if "Row:" not in line: continue
-                
-                # Regex Parsing
-                ts = re.search(r"date=(\d+)", line)
-                num = re.search(r"number=([^,]+)", line)
-                typ = re.search(r"type=(\d+)", line)
-                dur = re.search(r"duration=(\d+)", line)
-                nm = re.search(r"name=([^,]+)", line)
-
-                # Clean Data
-                if ts and num:
-                    try:
-                        dt = datetime.fromtimestamp(int(ts.group(1))/1000).strftime('%Y-%m-%d %H:%M')
-                        number = num.group(1)
-                        duration = dur.group(1) if dur else "0"
-                        name = nm.group(1) if nm and "NULL" not in nm.group(1) else "Unknown"
-                        
-                        raw_type = typ.group(1) if typ else "0"
-                        type_map = {"1": "IN", "2": "OUT", "3": "MISS", "5": "REJ"}
-                        c_type = type_map.get(raw_type, "UNK")
-
-                        self.call_data.append([dt, number, c_type, duration, name])
-                        display_text += f"{dt:<20} | {number:<15} | {c_type:<10} | {duration:<6} | {name}\n"
-                    except: continue
+            for row in self.call_data:
+                display_text += f"{row[0]:<20} | {row[1]:<15} | {row[2]:<10} | {row[3]:<6} | {row[4]}\n"
 
             self.text_calls.delete("0.0", "end")
             self.text_calls.insert("0.0", display_text)
@@ -164,29 +200,11 @@ class AndroidForensicSuite(ctk.CTk):
                 "--projection", "date:address:body"
             ]
             output = subprocess.check_output(cmd).decode("utf-8", errors="ignore")
+            self.sms_data = parse_sms_output(output)
             
-            lines = output.strip().split("\n")
             display_text = ""
-
-            for line in lines:
-                if "Row:" not in line: continue
-                
-                ts = re.search(r"date=(\d+)", line)
-                addr = re.search(r"address=([^,]+)", line)
-                # Body is tricky because it contains commas. We take everything after body= until the end or next field
-                body_match = re.search(r"body=(.*)", line)
-
-                if ts and addr and body_match:
-                    try:
-                        dt = datetime.fromtimestamp(int(ts.group(1))/1000).strftime('%Y-%m-%d %H:%M')
-                        sender = addr.group(1)
-                        message = body_match.group(1)[:50] + "..." # Truncate for display
-                        full_msg = body_match.group(1)
-
-                        self.sms_data.append([dt, sender, full_msg])
-                        
-                        display_text += f"[{dt}] From: {sender}\nMsg: {full_msg}\n" + "-"*50 + "\n"
-                    except: continue
+            for row in self.sms_data:
+                display_text += f"[{row[0]}] From: {row[1]}\nMsg: {row[2]}\n" + "-" * 50 + "\n"
 
             self.text_sms.delete("0.0", "end")
             self.text_sms.insert("0.0", display_text)
@@ -242,6 +260,12 @@ class AndroidForensicSuite(ctk.CTk):
         except Exception as e:
             self.log_msg(f"Export Failed: {e}")
 
-if __name__ == "__main__":
+def main():
+    if ctk is None:
+        print("customtkinter is not installed or display is unavailable.")
+        return
     app = AndroidForensicSuite()
     app.mainloop()
+
+if __name__ == "__main__":
+    main()

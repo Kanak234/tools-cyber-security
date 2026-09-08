@@ -10,16 +10,46 @@ import subprocess
 import threading
 import time
 import datetime
-import customtkinter as ctk  # pip install customtkinter
-import paramiko              # pip install paramiko
-from tkinter import messagebox
+
+try:
+    import customtkinter as ctk  # pip install customtkinter
+    ctk.set_appearance_mode("Dark")  # Modes: "System" (standard), "Dark", "Light"
+    ctk.set_default_color_theme("blue")  # Themes: "blue", "green", "dark-blue"
+    ctk_base = ctk.CTk
+except Exception:
+    ctk = None
+    ctk_base = object
+
+try:
+    import paramiko              # pip install paramiko
+except ImportError:
+    paramiko = None
+
+try:
+    from tkinter import messagebox
+except ImportError:
+    messagebox = None
 
 # ----------------- Configuration & Constants -----------------
-ctk.set_appearance_mode("Dark")  # Modes: "System" (standard), "Dark", "Light"
-ctk.set_default_color_theme("blue")  # Themes: "blue", "green", "dark-blue"
 
 DEFAULT_ROUTER_IP = "192.168.1.1"
 DEFAULT_USER = "root"
+
+
+def parse_nmcli_output(output):
+    """Parses nmcli dev wifi tabular/colon-delimited output into list of SSID and signal strings."""
+    networks = []
+    seen_ssids = set()
+    for line in output.splitlines():
+        parts = line.split(":")
+        if len(parts) >= 2:
+            ssid = parts[0].strip()
+            signal = parts[1].strip()
+            if ssid and ssid not in seen_ssids:
+                networks.append(f"{ssid} ({signal}%)")
+                seen_ssids.add(ssid)
+    return networks
+
 
 class RouterController:
     """
@@ -41,20 +71,7 @@ class RouterController:
                 self.log(f"Error: nmcli returned {proc.returncode}")
                 return []
 
-            networks = []
-            seen_ssids = set()
-            
-            for line in proc.stdout.splitlines():
-                # Format: SSID:SIGNAL:SECURITY:BSSID
-                parts = line.split(":")
-                if len(parts) >= 2:
-                    ssid = parts[0]
-                    signal = parts[1]
-                    # Basic de-duplication by SSID
-                    if ssid and ssid not in seen_ssids:
-                        networks.append(f"{ssid} ({signal}%)")
-                        seen_ssids.add(ssid)
-            
+            networks = parse_nmcli_output(proc.stdout)
             self.log(f"Scan complete. Found {len(networks)} unique networks.")
             return networks
         except FileNotFoundError:
@@ -66,6 +83,9 @@ class RouterController:
 
     def test_connection(self, ip, user, password):
         """Verifies SSH credentials without running commands."""
+        if paramiko is None:
+            self.log("Error: paramiko is not installed.")
+            return False
         self.log(f"Testing connection to {user}@{ip}...")
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -80,6 +100,9 @@ class RouterController:
 
     def execute_command(self, ip, user, password, command):
         """Executes a command on the router via SSH."""
+        if paramiko is None:
+            self.log("Error: paramiko is not installed.")
+            return False
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         try:
@@ -105,8 +128,10 @@ class RouterController:
             self.log(f"SSH Execution Failed: {e}")
             return False
 
-class App(ctk.CTk):
+class App(ctk_base):
     def __init__(self):
+        if ctk is None:
+            raise RuntimeError("customtkinter is required to initialize GUI")
         super().__init__()
 
         # Window Setup
@@ -323,6 +348,12 @@ class App(ctk.CTk):
         else:
             self.log_message("CRITICAL: Failed to re-enable Wi-Fi. Check router manually.")
 
-if __name__ == "__main__":
+def main():
+    if ctk is None:
+        print("customtkinter is not installed or display is unavailable.")
+        return
     app = App()
     app.mainloop()
+
+if __name__ == "__main__":
+    main()

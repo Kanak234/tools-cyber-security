@@ -15,9 +15,16 @@
 import threading
 import json
 import traceback
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-from tkinter.scrolledtext import ScrolledText
+try:
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox
+    from tkinter.scrolledtext import ScrolledText
+except ImportError:
+    tk = None
+    ttk = None
+    filedialog = None
+    messagebox = None
+    ScrolledText = None
 
 # Try to import project modules (crawler.py & inscrawler)
 _import_error = None
@@ -35,42 +42,59 @@ except Exception as e:
         _import_error = e
     InsCrawler = None
 
+root = None
+ent_username = None
+ent_tag = None
+ent_number = None
+var_detail = None
+var_debug = None
+txt_output = None
+
 # Helper: run function in a worker thread and update UI
 def run_in_thread(fn, on_done=None):
     def wrapper():
         try:
             result = fn()
-            if on_done:
+            if on_done and root is not None:
                 root.after(0, on_done, result, None)
         except Exception as e:
             tb = traceback.format_exc()
-            if on_done:
+            if on_done and root is not None:
                 root.after(0, on_done, None, tb)
     t = threading.Thread(target=wrapper, daemon=True)
     t.start()
 
 # GUI actions
 def append_log(text):
+    if txt_output is None:
+        print(text)
+        return
     txt_output.configure(state="normal")
     txt_output.insert(tk.END, text + "\n")
     txt_output.see(tk.END)
     txt_output.configure(state="disabled")
 
 def clear_log():
+    if txt_output is None:
+        return
     txt_output.configure(state="normal")
     txt_output.delete("1.0", tk.END)
     txt_output.configure(state="disabled")
 
 def save_output():
+    if txt_output is None or filedialog is None:
+        return
     content = txt_output.get("1.0", tk.END).strip()
     if not content:
-        messagebox.showinfo("Save", "Nothing to save.")
+        if messagebox:
+            messagebox.showinfo("Save", "Nothing to save.")
         return
     file = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON","*.json"),("Text","*.txt"),("All files","*.*")])
     if file:
         with open(file, "w", encoding="utf8") as f:
             f.write(content)
-        messagebox.showinfo("Save", f"Saved to {file}")
+        if messagebox:
+            messagebox.showinfo("Save", f"Saved to {file}")
 
 # Core operations: call into crawler/inscrawler
 def action_get_user_posts():
@@ -197,74 +221,87 @@ def show_about():
     messagebox.showinfo("About", msg)
 
 # Build UI
-root = tk.Tk()
-root.title("Instagram Crawler & Liker - GUI")
-root.geometry("900x700")
+def build_gui():
+    global root, ent_username, ent_tag, ent_number, var_detail, var_debug, txt_output
+    if tk is None:
+        print("tkinter is not available in this environment.")
+        return
+    root = tk.Tk()
+    root.title("Instagram Crawler & Liker - GUI")
+    root.geometry("900x700")
 
-frm = ttk.Frame(root, padding=10)
-frm.pack(fill=tk.BOTH, expand=True)
+    frm = ttk.Frame(root, padding=10)
+    frm.pack(fill=tk.BOTH, expand=True)
 
-# Top: inputs
-top = ttk.LabelFrame(frm, text="Inputs", padding=8)
-top.pack(fill=tk.X, padx=4, pady=4)
+    # Top: inputs
+    top = ttk.LabelFrame(frm, text="Inputs", padding=8)
+    top.pack(fill=tk.X, padx=4, pady=4)
 
-ttk.Label(top, text="Username:").grid(row=0, column=0, sticky=tk.W, padx=4, pady=4)
-ent_username = ttk.Entry(top, width=30)
-ent_username.grid(row=0, column=1, sticky=tk.W, padx=4, pady=4)
+    ttk.Label(top, text="Username:").grid(row=0, column=0, sticky=tk.W, padx=4, pady=4)
+    ent_username = ttk.Entry(top, width=30)
+    ent_username.grid(row=0, column=1, sticky=tk.W, padx=4, pady=4)
 
-ttk.Label(top, text="Hashtag (without #):").grid(row=0, column=2, sticky=tk.W, padx=4, pady=4)
-ent_tag = ttk.Entry(top, width=30)
-ent_tag.grid(row=0, column=3, sticky=tk.W, padx=4, pady=4)
+    ttk.Label(top, text="Hashtag (without #):").grid(row=0, column=2, sticky=tk.W, padx=4, pady=4)
+    ent_tag = ttk.Entry(top, width=30)
+    ent_tag.grid(row=0, column=3, sticky=tk.W, padx=4, pady=4)
 
-ttk.Label(top, text="Number (n):").grid(row=1, column=0, sticky=tk.W, padx=4, pady=4)
-ent_number = ttk.Entry(top, width=10)
-ent_number.insert(0, "100")
-ent_number.grid(row=1, column=1, sticky=tk.W, padx=4, pady=4)
+    ttk.Label(top, text="Number (n):").grid(row=1, column=0, sticky=tk.W, padx=4, pady=4)
+    ent_number = ttk.Entry(top, width=10)
+    ent_number.insert(0, "100")
+    ent_number.grid(row=1, column=1, sticky=tk.W, padx=4, pady=4)
 
-var_detail = tk.BooleanVar(value=False)
-chk_detail = ttk.Checkbutton(top, text="Detailed posts", variable=var_detail)
-chk_detail.grid(row=1, column=2, sticky=tk.W, padx=4, pady=4)
+    var_detail = tk.BooleanVar(value=False)
+    chk_detail = ttk.Checkbutton(top, text="Detailed posts", variable=var_detail)
+    chk_detail.grid(row=1, column=2, sticky=tk.W, padx=4, pady=4)
 
-var_debug = tk.BooleanVar(value=False)
-chk_debug = ttk.Checkbutton(top, text="Debug (show browser)", variable=var_debug)
-chk_debug.grid(row=1, column=3, sticky=tk.W, padx=4, pady=4)
+    var_debug = tk.BooleanVar(value=False)
+    chk_debug = ttk.Checkbutton(top, text="Debug (show browser)", variable=var_debug)
+    chk_debug.grid(row=1, column=3, sticky=tk.W, padx=4, pady=4)
 
-# Middle: action buttons
-actions = ttk.LabelFrame(frm, text="Actions", padding=8)
-actions.pack(fill=tk.X, padx=4, pady=4)
+    # Middle: action buttons
+    actions = ttk.LabelFrame(frm, text="Actions", padding=8)
+    actions.pack(fill=tk.X, padx=4, pady=4)
 
-btn_user_posts = ttk.Button(actions, text="Get User Posts", command=action_get_user_posts)
-btn_user_posts.grid(row=0, column=0, padx=6, pady=6)
+    btn_user_posts = ttk.Button(actions, text="Get User Posts", command=action_get_user_posts)
+    btn_user_posts.grid(row=0, column=0, padx=6, pady=6)
 
-btn_profile = ttk.Button(actions, text="Get Profile", command=action_get_profile)
-btn_profile.grid(row=0, column=1, padx=6, pady=6)
+    btn_profile = ttk.Button(actions, text="Get Profile", command=action_get_profile)
+    btn_profile.grid(row=0, column=1, padx=6, pady=6)
 
-btn_hashtag = ttk.Button(actions, text="Get Hashtag Posts", command=action_get_hashtag)
-btn_hashtag.grid(row=0, column=2, padx=6, pady=6)
+    btn_hashtag = ttk.Button(actions, text="Get Hashtag Posts", command=action_get_hashtag)
+    btn_hashtag.grid(row=0, column=2, padx=6, pady=6)
 
-btn_like = ttk.Button(actions, text="Auto Like (hashtag)", command=action_auto_like)
-btn_like.grid(row=0, column=3, padx=6, pady=6)
+    btn_like = ttk.Button(actions, text="Auto Like (hashtag)", command=action_auto_like)
+    btn_like.grid(row=0, column=3, padx=6, pady=6)
 
-btn_save = ttk.Button(actions, text="Save Output...", command=save_output)
-btn_save.grid(row=0, column=4, padx=6, pady=6)
+    btn_save = ttk.Button(actions, text="Save Output...", command=save_output)
+    btn_save.grid(row=0, column=4, padx=6, pady=6)
 
-btn_clear = ttk.Button(actions, text="Clear Output", command=clear_log)
-btn_clear.grid(row=0, column=5, padx=6, pady=6)
+    btn_clear = ttk.Button(actions, text="Clear Output", command=clear_log)
+    btn_clear.grid(row=0, column=5, padx=6, pady=6)
 
-btn_about = ttk.Button(actions, text="About", command=show_about)
-btn_about.grid(row=0, column=6, padx=6, pady=6)
+    btn_about = ttk.Button(actions, text="About", command=show_about)
+    btn_about.grid(row=0, column=6, padx=6, pady=6)
 
-# Bottom: output text area
-out_frame = ttk.LabelFrame(frm, text="Output / Logs", padding=8)
-out_frame.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
-txt_output = ScrolledText(out_frame, wrap=tk.WORD, height=25, state="disabled")
-txt_output.pack(fill=tk.BOTH, expand=True)
+    # Bottom: output text area
+    out_frame = ttk.LabelFrame(frm, text="Output / Logs", padding=8)
+    out_frame.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+    txt_output = ScrolledText(out_frame, wrap=tk.WORD, height=25, state="disabled")
+    txt_output.pack(fill=tk.BOTH, expand=True)
 
-# If import error, show a warning area
-if _import_error:
-    append_log("Warning: there were import errors when loading project modules.")
-    append_log(str(_import_error))
-    append_log("Make sure you have installed requirements (pip install -r requirements.txt) and that 'inscrawler' package is accessible.")
+    # If import error, show a warning area
+    if _import_error:
+        append_log("Warning: there were import errors when loading project modules.")
+        append_log(str(_import_error))
+        append_log("Make sure you have installed requirements (pip install -r requirements.txt) and that 'inscrawler' package is accessible.")
 
-# Start UI
-root.mainloop()
+    # Start UI
+    root.mainloop()
+
+
+def main():
+    build_gui()
+
+
+if __name__ == "__main__":
+    main()

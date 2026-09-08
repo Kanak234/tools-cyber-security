@@ -1,19 +1,28 @@
+import os
 import requests
 
-def get_imei_location(imei):
-    url = f"https://api.example.com/track?imei={imei}"
-    response = requests.get(url)
-    
-    if response.status_code == 200:
-        data = response.json()
-        return {
-            "latitude": data["lat"],
-            "longitude": data["lng"],
-            "city": data["city"],
-            "country": data["country"]
-        }
-    else:
+DEFAULT_ENDPOINT = os.getenv("IMEI_TRACKER_ENDPOINT")
+
+
+def get_imei_location(imei, endpoint=None):
+    api_url = endpoint or DEFAULT_ENDPOINT
+    if not api_url:
         return None
+
+    url = f"{api_url}?imei={imei}"
+    try:
+        response = requests.get(url, timeout=10)
+        if response.status_code == 200:
+            data = response.json()
+            return {
+                "latitude": data.get("lat"),
+                "longitude": data.get("lng"),
+                "city": data.get("city"),
+                "country": data.get("country"),
+            }
+    except Exception:
+        return None
+    return None
 
 if __name__ == "__main__":
     imei = input("Enter IMEI number: ")
